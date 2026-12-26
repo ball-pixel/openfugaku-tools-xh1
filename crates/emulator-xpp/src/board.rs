@@ -2046,11 +2046,14 @@ pub fn build_at_epoch(
             Model::Renderer { base, irq } => devices.register(
                 base,
                 0x3000,
-                Box::new(fujimod_emulator_ip_dmp::smaph::Renderer::new(
-                    base,
-                    irq,
-                    fujimod_emulator_ip_dmp::smaph::PixmapReadback::PreservesRgba8Words,
-                )?),
+                Box::new(
+                    fujimod_emulator_ip_dmp::smaph::Renderer::new(
+                        base,
+                        irq,
+                        fujimod_emulator_ip_dmp::smaph::PixmapReadback::PreservesRgba8Words,
+                    )?
+                    .ticking(cadence::TICKS_PER_SECOND)?,
+                ),
             )?,
             Model::Shutter {
                 mode,

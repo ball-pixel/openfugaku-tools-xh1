@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Device ticks a second.
-const TICKS_PER_SECOND: u64 = 48_000_000;
+pub(crate) const TICKS_PER_SECOND: u64 = 48_000_000;
 const COUNT_MASK: u32 = 0x3fff;
 
 /// Offsets in the imaging control page of the words that time a free-running
