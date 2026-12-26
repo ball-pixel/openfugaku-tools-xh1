@@ -215,8 +215,8 @@ pub struct Integration {
 /// of an image sensor and the length of its frame: the lines the control page
 /// holds at offset `frame_lines`, or the display frames between two pulses
 /// when those are shorter and the sensor does not run free of them. A frame
-/// that fits one display frame is counted once for each display frame it is
-/// slowed to: X-H1 2.15 (0x1a721a8) multiplies its length by that number.
+/// slowed by withheld pulses is counted once for each pulse period it lasts:
+/// X-H1 2.15 (0x1a721a8) multiplies its length by that number.
 #[derive(Clone, Copy, Debug)]
 pub struct SensorShutter {
     pub low: u16,
@@ -247,8 +247,7 @@ impl SensorShutter {
         let lines = frame & FRAME_LINES_MASK;
         let steps = match lines / STEP_LINES {
             0 => synchronized,
-            free if free_running => free,
-            free if free <= display => lines.saturating_mul(spans) / STEP_LINES,
+            free if free_running || free <= display => lines.saturating_mul(spans) / STEP_LINES,
             free => free.min(synchronized),
         };
         steps.saturating_sub(start).max(1) * 16 * GAIN_STEPS / (GAIN_STEPS - (code & 0xfff))
@@ -984,10 +983,12 @@ mod tests {
         // X-H1 2.15 behind its Q menu: frames of 1803 lines slowed to two and
         // three display frames keep the exposures of steps 182 and 364 in one.
         const Q: u32 = 0x2_070b;
-        assert_eq!(shutter.exposure(Q, false, 1, 182, 0), 719 * 16);
-        assert_eq!(shutter.exposure(Q, false, 2, 1085, 0), 718 * 16);
-        assert_eq!(shutter.exposure(Q, false, 1, 364, 0), 537 * 16);
-        assert_eq!(shutter.exposure(Q, false, 3, 2167, 0), 537 * 16);
+        for free in [false, true] {
+            assert_eq!(shutter.exposure(Q, free, 1, 182, 0), 719 * 16);
+            assert_eq!(shutter.exposure(Q, free, 2, 1085, 0), 718 * 16);
+            assert_eq!(shutter.exposure(Q, free, 1, 364, 0), 537 * 16);
+            assert_eq!(shutter.exposure(Q, free, 3, 2167, 0), 537 * 16);
+        }
         // A free-running 4K frame: 1/60 s of its 1/24 s.
         assert_eq!(shutter.exposure(0x2_0ea6, true, 1, 1127, 0), 748 * 16);
 

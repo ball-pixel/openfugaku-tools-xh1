@@ -7,16 +7,18 @@
 //! Full HD 59.94P and 800 x 3750 for 4K 24P, which at 72 MHz are 59.94 and
 //! 24.00 frames a second; +0x1cc bit 0 is set in photo live view and clear in
 //! both movie modes. Units keep one phase: frames start at the multiples of
-//! the current period.
+//! the current period. Behind its Q menu X-H1 2.15 also clears the bit, with
+//! 666 x 1803 clocks, 59.96 frames a second.
 //!
-//! The display's frame pulse reaches the sensor through a pad. Switching the
-//! pad from its peripheral function to a general-purpose output that is high
-//! withholds the pulse, and the sensor keeps exposing until the next one it
-//! receives. X-T2 4.41 slows its live view this way: at each sensor frame
-//! (0x184affc) it computes the display frames to skip and holds the pad
-//! (0x1872f18), the display frame interrupt counts them (0x184fd48), and the
-//! last one releases the pad (0x1872f4c). X-H1 2.15 and X-T20 2.11 write the
-//! same pad. X-T20 cameras run live-view phases of 3 and 6 frame periods.
+//! The frame pulse reaches the sensor through a pad, whoever paces it.
+//! Switching the pad from its peripheral function to a general-purpose output
+//! that is high withholds the pulse, and the sensor keeps exposing until the
+//! next one it receives. X-T2 4.41 slows its live view this way: at each
+//! sensor frame (0x184affc) it computes the display frames to skip and holds
+//! the pad (0x1872f18), the display frame interrupt counts them (0x184fd48),
+//! and the last one releases the pad (0x1872f4c). X-H1 2.15 and X-T20 2.11
+//! write the same pad. X-T20 cameras run live-view phases of 3 and 6 frame
+//! periods.
 //!
 //! The sensor takes its shutter and gain at a pulse: X-T2 4.41 programs the
 //! shutter of a slowed frame during the frame before it. The shutter holds for
@@ -144,12 +146,12 @@ impl Cadence {
             shared.free.store(period, Ordering::Relaxed);
         }
     }
-    /// Whether the sensor gets no pulse from the display frame starting now:
-    /// it keeps exposing, and no unit finishes a frame.
+    /// Whether the sensor gets no pulse from the frame starting now: it keeps
+    /// exposing, and no unit finishes a frame.
     pub fn held(&self) -> bool {
-        self.0.as_ref().is_some_and(|shared| {
-            shared.free.load(Ordering::Relaxed) == 0 && shared.pad.get().is_some_and(FramePad::held)
-        })
+        self.0
+            .as_ref()
+            .is_some_and(|shared| shared.pad.get().is_some_and(FramePad::held))
     }
     /// A sensor frame ends at `now` and the next one starts. Every unit that
     /// works on the ended one reports it, in any order.
@@ -298,9 +300,10 @@ mod tests {
         write(&mut gpio, &mut h, GPIO + 0x10c, 0x0c00_0400);
         assert!(!cadence.held());
         write(&mut gpio, &mut h, GPIO + 0x10c, 0x0c00_0000);
-        // A free-running sensor takes no pulse.
+        // X-H1 2.15 holds the pad behind its Q menu, where the sensor runs
+        // free of the display.
         cadence.set(2000);
-        assert!(!cadence.held());
+        assert!(cadence.held());
         cadence.set(0);
         assert!(cadence.held());
 
