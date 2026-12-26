@@ -10,15 +10,17 @@
 //! the current period. Behind its Q menu X-H1 2.15 also clears the bit, with
 //! 666 x 1803 clocks, 59.96 frames a second.
 //!
-//! The frame pulse reaches the sensor through a pad, whoever paces it.
-//! Switching the pad from its peripheral function to a general-purpose output
-//! that is high withholds the pulse, and the sensor keeps exposing until the
-//! next one it receives. X-T2 4.41 slows its live view this way: at each
-//! sensor frame (0x184affc) it computes the display frames to skip and holds
-//! the pad (0x1872f18), the display frame interrupt counts them (0x184fd48),
-//! and the last one releases the pad (0x1872f4c). X-H1 2.15 and X-T20 2.11
-//! write the same pad. X-T20 cameras run live-view phases of 3 and 6 frame
-//! periods.
+//! The frame pulse reaches the sensor through a pad. Switching the pad from
+//! its peripheral function to a general-purpose output that is high withholds
+//! the pulse, and the sensor keeps exposing until the next one it receives.
+//! X-T2 4.41 slows its live view this way: at each sensor frame (0x184affc) it
+//! computes the display frames to skip and holds the pad (0x1872f18), the
+//! display frame interrupt counts them (0x184fd48), and the last one releases
+//! the pad (0x1872f4c). X-H1 2.15 and X-T20 2.11 write the same pad. X-T20
+//! cameras run live-view phases of 3 and 6 frame periods. A sensor that runs
+//! free of the display takes the pulse in its live view mode only: X-H1 2.15
+//! also parks the pad high while it takes a photo, and waits for the frames of
+//! a sensor that keeps running.
 //!
 //! The sensor takes its shutter and gain at a pulse: X-T2 4.41 programs the
 //! shutter of a slowed frame during the frame before it. The shutter holds for
@@ -28,7 +30,7 @@
 use crate::imaging::SensorShutter;
 use fujimod_emulator_ip::socionext::gpio::SharedPins;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Device ticks a second.
@@ -120,6 +122,8 @@ pub struct Frames {
 struct Shared {
     /// Period of a free-running sensor in ticks; 0 while the declared one holds.
     free: AtomicU64,
+    /// The sensor is in its live view mode, which takes the frame pulse.
+    live_view: AtomicBool,
     pad: OnceLock<FramePad>,
     frames: Mutex<Frames>,
     shutter: OnceLock<SensorShutter>,
@@ -141,17 +145,21 @@ impl Cadence {
             .set(pad)
             .map_err(|_| "Repeated sensor frame pulse pad".into())
     }
-    pub fn set(&self, period: u64) {
+    /// The free-running period (0 while the display paces the sensor) and
+    /// whether the sensor is in its live view mode.
+    pub fn set(&self, period: u64, live_view: bool) {
         if let Some(shared) = &self.0 {
             shared.free.store(period, Ordering::Relaxed);
+            shared.live_view.store(live_view, Ordering::Relaxed);
         }
     }
     /// Whether the sensor gets no pulse from the frame starting now: it keeps
     /// exposing, and no unit finishes a frame.
     pub fn held(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|shared| shared.pad.get().is_some_and(FramePad::held))
+        self.0.as_ref().is_some_and(|shared| {
+            (shared.free.load(Ordering::Relaxed) == 0 || shared.live_view.load(Ordering::Relaxed))
+                && shared.pad.get().is_some_and(FramePad::held)
+        })
     }
     /// A sensor frame ends at `now` and the next one starts. Every unit that
     /// works on the ended one reports it, in any order.
@@ -267,10 +275,10 @@ mod tests {
         assert_eq!(unit.first_whole(800, 0), Some(800));
         assert_eq!(unit.first_whole(800, 1), Some(1600));
         assert_eq!(unit.first_whole(800, 800), Some(1600));
-        cadence.set(2000);
+        cadence.set(2000, false);
         assert_eq!(unit.after(800, 1600), Some(2000));
         assert_eq!(unit.after(800, 2000), Some(4000));
-        cadence.set(0);
+        cadence.set(0, false);
         assert_eq!(unit.period(800), 800);
         assert!(unit.holds(800, 2000));
         assert!(!Cadence::default().holds(800, 2000));
@@ -301,10 +309,13 @@ mod tests {
         assert!(!cadence.held());
         write(&mut gpio, &mut h, GPIO + 0x10c, 0x0c00_0000);
         // X-H1 2.15 holds the pad behind its Q menu, where the sensor runs
-        // free of the display.
-        cadence.set(2000);
+        // free of the display in its live view mode, and while it takes a
+        // photo, where the sensor keeps running.
+        cadence.set(2000, true);
         assert!(cadence.held());
-        cadence.set(0);
+        cadence.set(2000, false);
+        assert!(!cadence.held());
+        cadence.set(0, false);
         assert!(cadence.held());
 
         let program = |start, code| {

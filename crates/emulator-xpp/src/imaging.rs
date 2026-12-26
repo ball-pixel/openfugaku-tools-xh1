@@ -211,6 +211,13 @@ pub struct Integration {
     pub sensor: Option<SensorShutter>,
     pub value: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
+/// Mode register of an X-Processor Pro body's image sensor. X-H1 2.15 programs
+/// 0x18 for photo live view, 0x10 for movies and 0 for a photo. That bit 3
+/// makes the sensor take the frame pulse is inferred: the firmware slows live
+/// view with the pulse, and needs frames without it in the other modes.
+const SENSOR_MODE: u16 = 0;
+const SENSOR_LIVE_VIEW: u8 = 8;
+
 /// The shutter pair (low and high byte of the step the exposure starts at)
 /// of an image sensor and the length of its frame: the lines the control page
 /// holds at offset `frame_lines`, or the display frames between two pulses
@@ -390,7 +397,13 @@ impl Control {
     }
     fn publish_cadence(&self) {
         if let Some(free) = self.free_running {
-            self.cadence.set(free.period(|offset| self.word(offset)));
+            let live_view = self.integration.as_ref().is_some_and(|i| {
+                self.chip
+                    .get(&(i.select, SENSOR_MODE))
+                    .is_some_and(|mode| mode & SENSOR_LIVE_VIEW != 0)
+            });
+            self.cadence
+                .set(free.period(|offset| self.word(offset)), live_view);
         }
     }
     /// Record every register-bus frame (diagnostic only; off by default and
@@ -554,6 +567,7 @@ impl Control {
                 _ => return cx.unsupported("Unrecognized imaging bus frame"),
             }
         }
+        self.publish_cadence();
         self.publish_integration();
     }
     /// The declared integration pair, or the exposure the gain and shutter
@@ -821,6 +835,62 @@ mod tests {
 
     const BASE: u64 = 0xfff39000;
 
+    #[test]
+    fn a_withheld_frame_pulse_holds_live_view_and_not_a_photo() {
+        use crate::cadence::FramePad;
+        use fujimod_emulator_ip::socionext::gpio::{Gpio, Pins};
+        const GPIO: u64 = 0xfff0_c000;
+        let pins = Pins::new([0; 16]);
+        let mut gpio = Gpio::new(GPIO, pins.clone()).unwrap();
+        let mut h = TestHost::new();
+        let cadence = Cadence::shared();
+        cadence
+            .hold_with(FramePad::new(pins, 4, 5).unwrap())
+            .unwrap();
+        write(&mut gpio, &mut h, GPIO + 0x10c, 0x0c00_0000);
+        write(&mut gpio, &mut h, GPIO + 0x100, 0x0020_0020);
+        let mut control = Control::new(BASE)
+            .unwrap()
+            .with_integration(Integration {
+                select: 4,
+                low: 0x1d,
+                high: 0x1e,
+                sensor: None,
+                value: Default::default(),
+            })
+            .unwrap()
+            .with_free_running(
+                FreeRunning {
+                    synchronize: 0x1cc,
+                    line_clocks: 0x1d4,
+                    lines: 0x1dc,
+                    hertz: 72_000_000,
+                },
+                cadence.clone(),
+            )
+            .unwrap();
+        // The frame words of X-H1 2.15 behind Q, in Full HD and for a photo,
+        // each with the sensor mode it programs. The pad stays high.
+        for (mode, line, lines, held) in [
+            (0x18, 0x1b_029a, 0x2_070b, true),
+            (0x10, 0x1b_0294, 0x2_071c, false),
+            (0x00, 0x1b_0377, 0x2_07ed, false),
+        ] {
+            write(&mut control, &mut h, BASE + 0x1d4, line);
+            write(&mut control, &mut h, BASE + 0x1dc, lines);
+            h.ram_write(0x1000, &[WRITE, 0, 0, mode]).unwrap();
+            for (offset, value) in [
+                (CONFIGURATION, 0x1_0400),
+                (FRAME, 0x1000),
+                (LENGTH, 1),
+                (START, 1),
+            ] {
+                write(&mut control, &mut h, BASE + offset, value);
+            }
+            assert_eq!(control.chip.get(&(4, 0)), Some(&mode));
+            assert_eq!(cadence.held(), held, "sensor mode {mode:#x}");
+        }
+    }
     #[test]
     fn register_bus_reads_back_chip_writes_and_completes_at_once() {
         let mut control = Control::new(BASE).unwrap();
