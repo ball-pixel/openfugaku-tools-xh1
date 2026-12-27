@@ -27,6 +27,11 @@
 //! the frame that starts, the gain already for the one that ended, which is
 //! read next: X-H1 2.15 changes the digital gain of a picture and the sensor
 //! gain together, and the picture keeps its brightness.
+//!
+//! A sensor in standby takes no light. X-H1 2.15 shows 5 frames a second in
+//! the viewfinder this way: it withholds the pulse for ten periods, sets the
+//! standby bit during the second and clears it for the last one, and programs
+//! the shutter of a single period.
 use crate::imaging::SensorShutter;
 use fujimod_emulator_ip::socionext::gpio::SharedPins;
 use serde::{Deserialize, Serialize};
@@ -112,8 +117,11 @@ pub struct Programmed {
 pub struct Frames {
     /// Tick at which one ended and the other started.
     last: u64,
-    /// Display frames the ended one lasted.
+    /// Display frames the ended one took light for.
     spans: u32,
+    /// Whether the sensor is in standby, and the tick it last left it.
+    standby: bool,
+    woke: u64,
     ended: Option<Programmed>,
     exposing: Option<Programmed>,
 }
@@ -167,17 +175,29 @@ impl Cadence {
         if let Some(shared) = &self.0 {
             let mut frames = shared.frames.lock().expect("sensor frames poisoned");
             if frames.last != now {
-                let spans = match frames.last {
+                let spans = match frames.last.max(frames.woke) {
                     0 => 1,
-                    last => (now.saturating_sub(last) / self.period(declared)).max(1),
+                    start => (now.saturating_sub(start) / self.period(declared)).max(1),
                 };
                 *frames = Frames {
+                    standby: frames.standby,
+                    woke: frames.woke,
                     last: now,
                     spans: u32::try_from(spans).unwrap_or(u32::MAX),
                     ended: frames.exposing,
                     exposing: *shared.programmed.lock().expect("exposure poisoned"),
                 };
             }
+        }
+    }
+    /// The sensor enters or leaves standby at `now`.
+    pub fn standby(&self, standby: bool, now: u64) {
+        if let Some(shared) = &self.0 {
+            let mut frames = shared.frames.lock().expect("sensor frames poisoned");
+            if frames.standby && !standby {
+                frames.woke = now;
+            }
+            frames.standby = standby;
         }
     }
     pub fn frames(&self) -> Frames {
@@ -354,6 +374,16 @@ mod tests {
         cadence.frame(800, 8000);
         assert_eq!(cadence.exposure(), Some(16));
         cadence.restore_frames(saved);
+        assert_eq!(cadence.exposure(), Some(183 * 16));
+        // X-H1 2.15 in the viewfinder: eleven periods, the sensor in standby
+        // from the second until just after the last one starts. Only that one
+        // takes light, with the shutter of a single period.
+        program(719, 0);
+        cadence.frame(800, 8000);
+        cadence.standby(true, 9000);
+        cadence.standby(false, 16_010);
+        cadence.standby(false, 16_020);
+        cadence.frame(800, 16_800);
         assert_eq!(cadence.exposure(), Some(183 * 16));
     }
 }

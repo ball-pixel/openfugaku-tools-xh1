@@ -217,6 +217,9 @@ pub struct Integration {
 /// view with the pulse, and needs frames without it in the other modes.
 const SENSOR_MODE: u16 = 0;
 const SENSOR_LIVE_VIEW: u8 = 8;
+/// Standby bit of the same register: X-H1 2.15 sets it between the frames of
+/// its slow viewfinder picture.
+const SENSOR_STANDBY: u8 = 1;
 
 /// The shutter pair (low and high byte of the step the exposure starts at)
 /// of an image sensor and the length of its frame: the lines the control page
@@ -545,6 +548,14 @@ impl Control {
                 0 if n > 0 => break,
                 WRITE => {
                     self.chip.insert(key(frame), frame[3]);
+                    if self
+                        .integration
+                        .as_ref()
+                        .is_some_and(|i| key(frame) == (i.select, SENSOR_MODE))
+                    {
+                        self.cadence
+                            .standby(frame[3] & SENSOR_STANDBY != 0, cx.now());
+                    }
                     self.log(cx, select, true, key(frame).1, frame[3]);
                 }
                 READ if self.byte_chip.contains_key(&(select, frame[1])) => {
