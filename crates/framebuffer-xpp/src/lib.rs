@@ -62,12 +62,16 @@ pub const VIDEO_STEP: u64 = 0x330;
 pub const VIDEO_PHASE: u64 = 0x334;
 pub const VIDEO_PLACE: u64 = 0x338;
 const UNITY_STEP: u32 = 0x1000;
-/// The most source pixels a shortened plane may take per output row. An X-H1
-/// 2.15 viewfinder (2026-12-23) shows 1088 columns at step 0x1549 (1447 per
-/// row) steadily. At 1280 columns and step 0x1544 (1701) the whole output,
-/// OSD included, loses its place from row to row and shakes. What lies
-/// between is not known, so it is refused.
-const REDUCED_ROW_PIXELS: u32 = 1448;
+/// The widest shortened plane, and the most source pixels it may take per
+/// output row, that a camera showed steadily. An X-H1 2.15 rear screen
+/// (2026-12-28) shows 720 columns at step 0x2000 (1440 per row). Its
+/// viewfinder loses its place from row to row and shakes, OSD included, at
+/// 1280 columns and step 0x1544 (1701 per row, 2026-12-23), and in BOOST at
+/// 1088 columns and step 0x1549 (1447 per row, 2026-12-28), which is steady
+/// with BOOST off. What a smaller step does there is not known, so every
+/// shortened viewfinder plane is refused.
+const REDUCED_COLUMNS: u32 = 720;
+const REDUCED_ROW_PIXELS: u32 = 1440;
 
 pub const BASES: [u64; 2] = [0xfff59000, 0xfff64000];
 pub fn register_ranges(output: usize) -> Result<Vec<(u64, usize)>, String> {
@@ -315,7 +319,9 @@ impl Decoder<'_> {
                 }
                 let (work_x, step_x, work_width) = self.scaled(w, 16).ok_or(())?;
                 let (work_y, step_y, work_height) = self.scaled(h, 0).ok_or(())?;
-                if step_y > UNITY_STEP && w * step_y / UNITY_STEP > REDUCED_ROW_PIXELS {
+                if step_y > UNITY_STEP
+                    && (w > REDUCED_COLUMNS || w * step_y / UNITY_STEP > REDUCED_ROW_PIXELS)
+                {
                     return Err(());
                 }
                 let window = if self.word(VIDEO_WINDOW_SIZE) == 0 {
@@ -692,8 +698,9 @@ mod tests {
     }
 
     #[test]
-    fn a_shortened_plane_is_refused_past_the_width_a_camera_kept_up_with() {
-        // The two X-H1 2.15 viewfinder pictures at 1.33x (2026-12-23).
+    fn a_shortened_plane_is_refused_past_what_a_camera_kept_up_with() {
+        // X-H1 2.15 pictures: the rear screen at 1.33x and 2x is steady, both
+        // viewfinder sizes at 1.33x shake (2026-12-23 and 2026-12-28).
         let compose = |size, step| {
             Decoder {
                 words: &BTreeMap::from([
@@ -708,7 +715,10 @@ mod tests {
             .compose(|_, len| Ok(vec![128; len]))
             .is_ok()
         };
-        assert!(compose(0x43f_02cf, 0x1000_1549));
+        assert!(compose(0x2cf_01df, 0x1000_1546));
+        assert!(compose(0x2cf_01df, 0x1000_2000));
+        assert!(!compose(0x2cf_01df, 0x1000_2400));
+        assert!(!compose(0x43f_02cf, 0x1000_1549));
         assert!(!compose(0x4ff_0353, 0x1000_1544));
         assert!(compose(0x4ff_0353, 0x1000_1000));
         assert!(compose(0x4ff_01a9, 0x1000_0aa0));
