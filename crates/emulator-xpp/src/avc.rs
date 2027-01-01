@@ -40,6 +40,11 @@ use std::collections::BTreeMap;
 pub const WINDOW: u64 = 0x1000;
 const PICTURE: u64 = 0x400;
 const BANKS: [(u64, u64); 2] = [(0x490, 0x494), (0x498, 0x49c)];
+/// Every picture starts at a multiple of this many bytes. The movie writer copies
+/// a picture that wraps around its bank memory in two pieces, and the DMA setup
+/// (X-H1 2.15 0xc8390c) refuses a second piece that is not aligned to 8; the
+/// writer then retries without end. 8 is the least the firmware accepts.
+const ALIGNMENT: usize = 8;
 const BANK_CONTROL: u64 = 0x4a4;
 const CURSOR: u64 = 0x4ac;
 const PAUSE: u64 = 0x4fc;
@@ -208,7 +213,7 @@ impl Avc {
             return Err("H.264 parameter sets are too long".into());
         }
         let bits = u32::try_from(payload.len() * 8).map_err(|_| "H.264 picture size overflow")?;
-        payload.resize(payload.len().next_multiple_of(4), 0);
+        payload.resize(payload.len().next_multiple_of(ALIGNMENT), 0);
         let mut bank = (self.word(BANK_CONTROL) >> 5 & 1) as usize;
         let mut cursor = u64::from(self.word(CURSOR));
         let mut available = self.state.available;
@@ -218,7 +223,7 @@ impl Avc {
         while !rest.is_empty() {
             let (base, size) = BANKS[bank];
             let size = u64::from(self.word(size));
-            if cursor >= size || size & 3 != 0 {
+            if cursor >= size || size % ALIGNMENT as u64 != 0 {
                 return Err("H.264 write position is outside its bank".into());
             }
             if !available[bank] {
@@ -503,7 +508,7 @@ mod tests {
         assert_eq!(read(&mut d, &mut h, BASE + MODE) >> 2 & 3, 1);
         let bits = read(&mut d, &mut h, BASE + BITS[0]) as usize;
         let cursor = read(&mut d, &mut h, BASE + CURSOR) as usize;
-        assert_eq!(cursor, (bits / 8).next_multiple_of(4));
+        assert_eq!(cursor, (bits / 8).next_multiple_of(ALIGNMENT));
         let first = h.ram[0x4000..0x4000 + bits / 8].to_vec();
         let kinds = |stream: &[u8]| {
             stream
@@ -524,6 +529,29 @@ mod tests {
         advance(&mut d, &mut h, 20);
         let bits = read(&mut d, &mut h, BASE + BITS[0]) as usize;
         assert_eq!(kinds(&h.ram[0x4000 + cursor..][..bits / 8]), [1]);
+    }
+
+    #[test]
+    fn every_picture_starts_where_the_writer_can_split_it() {
+        let mut h = TestHost::new();
+        let mut d = configured(&mut h, 0x1000);
+        let mut lengths = Vec::new();
+        for picture in 0..16_u64 {
+            // New content each time, so that the coded lengths differ.
+            for (i, byte) in h.ram[0x1000..0x1400].iter_mut().enumerate() {
+                *byte = ((i as u64 * (picture * 37 + 11)) >> 3) as u8;
+            }
+            write(&mut d, &mut h, BASE + COMMAND, COMMAND_ENCODE);
+            advance(&mut d, &mut h, (picture + 1) * 10);
+            lengths.push(read(&mut d, &mut h, BASE + BITS[0]) / 8);
+            assert_eq!(read(&mut d, &mut h, BASE + CURSOR) % 8, 0);
+            write(&mut d, &mut h, BASE + CLEAR, ENCODED | BANK_FULL);
+            write(&mut d, &mut h, BASE + BANK_CONTROL, 0x1e);
+        }
+        assert!(
+            lengths.iter().any(|n| (1..=4).contains(&(n % 8))),
+            "{lengths:?}"
+        );
     }
 
     #[test]
