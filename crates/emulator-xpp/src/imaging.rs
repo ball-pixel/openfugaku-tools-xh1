@@ -212,11 +212,12 @@ pub struct Integration {
     pub value: std::sync::Arc<std::sync::atomic::AtomicU32>,
 }
 /// Mode register of an X-Processor Pro body's image sensor. X-H1 2.15 programs
-/// 0x18 for photo live view, 0x10 for movies and 0 for a photo. That bit 3
-/// makes the sensor take the frame pulse is inferred: the firmware slows live
-/// view with the pulse, and needs frames without it in the other modes.
+/// 0x18 for photo live view, 0x10 for movies, 0 for a single photo and 8 for
+/// the photos of a burst. That the sensor takes the frame pulse with bits 3
+/// and 4 both set is inferred: the firmware slows live view with the pulse,
+/// and needs frames without it in the other modes.
 const SENSOR_MODE: u16 = 0;
-const SENSOR_LIVE_VIEW: u8 = 8;
+const SENSOR_LIVE_VIEW: u8 = 0x18;
 /// Standby bit of the same register: X-H1 2.15 sets it between the frames of
 /// its slow viewfinder picture.
 const SENSOR_STANDBY: u8 = 1;
@@ -403,7 +404,7 @@ impl Control {
             let live_view = self.integration.as_ref().is_some_and(|i| {
                 self.chip
                     .get(&(i.select, SENSOR_MODE))
-                    .is_some_and(|mode| mode & SENSOR_LIVE_VIEW != 0)
+                    .is_some_and(|mode| mode & SENSOR_LIVE_VIEW == SENSOR_LIVE_VIEW)
             });
             self.cadence
                 .set(free.period(|offset| self.word(offset)), live_view);
@@ -880,12 +881,13 @@ mod tests {
                 cadence.clone(),
             )
             .unwrap();
-        // The frame words of X-H1 2.15 behind Q, in Full HD and for a photo,
-        // each with the sensor mode it programs. The pad stays high.
+        // The frame words of X-H1 2.15 behind Q, in Full HD, for a photo and
+        // for a low-speed burst, each with the sensor mode it programs. The pad stays high.
         for (mode, line, lines, held) in [
             (0x18, 0x1b_029a, 0x2_070b, true),
             (0x10, 0x1b_0294, 0x2_071c, false),
             (0x00, 0x1b_0377, 0x2_07ed, false),
+            (0x08, 0x1b_0276, 0x2_0b29, false),
         ] {
             write(&mut control, &mut h, BASE + 0x1d4, line);
             write(&mut control, &mut h, BASE + 0x1dc, lines);
